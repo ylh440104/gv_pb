@@ -363,10 +363,104 @@ def cmd_sign(args):
     return 0
 
 
+MSG_TYPE = [
+    "login",
+    "account_deletion",
+    "mobi_change",
+    "psw_change",
+    "mobi_bind",
+    "pay_psw_change",
+    "web_login",
+    "kefu_3rd_feedback_login",
+    "oauth_h5_login",
+    "elite_insufficient_balance",
+    "client_lock_change",
+    "user_ban_notify",
+    "cloud_disk_expire_reminder",
+]
+
+CODE_ERRORS = {
+    1110: "验证码错误",
+    1111: "验证码已过期",
+    1112: "验证码发送过于频繁",
+    1120: "Token 无效或已过期",
+    1190: "二维码已失效",
+    1194: "扫码登录流程异常",
+    1001: "请求参数无效",
+    1003: "签名无效",
+}
+
+
+def cmd_sms(args):
+    client = Client.load()
+    body = json.dumps({"mobile": args.mobile, "type": args.type})
+    status, doc = client.request("POST", "/api/v1/security/mobile/code", body)
+    print("POST /api/v1/security/mobile/code -> %s" % status)
+    print(json.dumps(doc, ensure_ascii=False, indent=2)[:800])
+    if status == 200:
+        print()
+        print("验证码已下发到 %s，收到后运行")
+        print("  nrd_login.py sms-login --mobile %s --code <收到的验证码>" % args.mobile)
+        return 0
+    return 1
+
+
+def cmd_sms_login(args):
+    client = Client.load()
+    body = json.dumps({"mobile": args.mobile, "code": args.code})
+    status, doc = client.request("POST", "/api/v1/login/by_mobile", body)
+    print("POST /api/v1/login/by_mobile -> %s" % status)
+    print(json.dumps(doc, ensure_ascii=False, indent=2)[:2000])
+    if status != 200:
+        code = doc.get("code")
+        if code in CODE_ERRORS:
+            print()
+            print("说明: %s" % CODE_ERRORS[code])
+        return 1
+    data = doc.get("data", {})
+    token = data.get("token") or data.get("access_token") or ""
+    if token:
+        client.token = token
+        if data.get("user_id"):
+            client.user_id = data["user_id"]
+        if data.get("csrf"):
+            client.csrf = data["csrf"]
+        client.save()
+        print()
+        print("token 长度 %d 已写入 %s" % (len(token), STATE_FILE))
+    return 0
+
+
+def cmd_uu_token(args):
+    client = Client.load()
+    body = json.dumps({"access_token": args.token})
+    status, doc = client.request("POST", "/api/v1/login/by_uu_token", body)
+    print("POST /api/v1/login/by_uu_token -> %s" % status)
+    print(json.dumps(doc, ensure_ascii=False, indent=2)[:2000])
+    if status != 200:
+        code = doc.get("code")
+        if code in CODE_ERRORS:
+            print()
+            print("说明: %s" % CODE_ERRORS[code])
+        return 1
+    data = doc.get("data", {})
+    token = data.get("token") or data.get("access_token") or ""
+    if token:
+        client.token = token
+        if data.get("user_id"):
+            client.user_id = data["user_id"]
+        if data.get("csrf"):
+            client.csrf = data["csrf"]
+        client.save()
+        print()
+        print("token 长度 %d 已写入 %s" % (len(token), STATE_FILE))
+    return 0
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="nrd_login")
     subs = parser.add_subparsers(dest="command")
-    names = ["register", "qr", "poll", "verify", "whoami", "devices", "room", "sign"]
+    names = ["register", "qr", "poll", "verify", "whoami", "devices", "room", "sign",
+             "sms", "sms-login", "uu-token"]
     for name in names:
         subs.add_parser(name)
     parser.set_defaults(profile="win", lang="zh_CN", cnt="CN")
@@ -388,6 +482,11 @@ def build_parser():
     subs.choices["sign"].add_argument("--method", default="GET")
     subs.choices["sign"].add_argument("--path", required=True)
     subs.choices["sign"].add_argument("--body", default="")
+    subs.choices["sms"].add_argument("--mobile", required=True)
+    subs.choices["sms"].add_argument("--type", default="login", choices=MSG_TYPE)
+    subs.choices["sms-login"].add_argument("--mobile", required=True)
+    subs.choices["sms-login"].add_argument("--code", required=True)
+    subs.choices["uu-token"].add_argument("--token", required=True)
     return parser
 
 
@@ -400,6 +499,9 @@ HANDLERS = {
     "devices": cmd_devices,
     "room": cmd_room,
     "sign": cmd_sign,
+    "sms": cmd_sms,
+    "sms-login": cmd_sms_login,
+    "uu-token": cmd_uu_token,
 }
 
 

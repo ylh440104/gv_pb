@@ -317,6 +317,137 @@ header: X-NRD-AUTH: <room token>
 
 `scripts/nrd_signal.py` 实现了握手、`40` 命名空间、`room_info`、事件分派和心跳应答。
 
+## 十三、短信验证码登录
+
+这条路不需要扫码，也不需要另一台设备配合，只要手机能收短信就能登。全流程已在真实账号上跑通并拿到 JWT。
+
+### 发码
+
+```
+POST /api/v1/security/mobile/code
+```
+
+body 两个字段：
+
+```json
+{
+  "mobile": "138xxxxxxxx",
+  "type": "login"
+}
+```
+
+`mobile` 的校验规则是 `^\d{5,14}$`，纯数字、5 到 14 位。少一位或多一位都会返回 `string_pattern_mismatch`，不是业务错误。
+
+`type` 是**字符串枚举**，不是数字。传 `0` 或 `1` 都会返回枚举错误并把全部合法值列出来：
+
+```
+login                      account_deletion         mobi_change
+psw_change                 mobi_bind                pay_psw_change
+web_login                  kefu_3rd_feedback_login  oauth_h5_login
+elite_insufficient_balance client_lock_change       user_ban_notify
+cloud_disk_expire_reminder
+```
+
+登录用 `login`。
+
+成功返回：
+
+```json
+{"code":0,"msg":"ok","data":{}}
+```
+
+注意 `data` 是空的，验证码不会出现在响应里，只会发到手机上。这个接口不需要登录，只需要 `client_id` 和 `device_id`。
+
+### 换令牌
+
+```
+POST /api/v1/login/by_mobile
+```
+
+body：
+
+```json
+{
+  "mobile": "138xxxxxxxx",
+  "code": "123456"
+}
+```
+
+`code` 至少要 6 位，少于 6 位返回 `String should have at least 6 characters`。
+
+验证码错误返回：
+
+```
+400  {"code":1110,"msg":"验证码错误，请重新输入","data":{}}
+```
+
+成功返回完整用户信息和 JWT：
+
+```json
+{
+  "code": 0,
+  "data": {
+    "user_id": "...",
+    "nickname": "130******03",
+    "token": "eyJ...",
+    "member_expired_at": 0,
+    "is_verified_realname": true,
+    "coin_balance": 0,
+    "is_new_registration": false
+  }
+}
+```
+
+拿到的 `token` 就是后面所有请求的 `authorization: Bearer`。
+
+### 错误码
+
+```
+1110  验证码错误
+1111  验证码已过期
+1112  发送过于频繁
+1120  Token 无效或已过期
+```
+
+验证码有效期在分钟级，超时重发即可。同一号码连续发码会触发 `1112`。
+
+### 已经验证的完整链路
+
+用真实号码跑过一次，每一步都是 200：
+
+```
+register                     device/windows/init      200
+send code                    security/mobile/code     200
+verify code                  login/by_mobile          200  -> jwt
+user info                    user/info                200
+device list                  device/list              200
+create room                  room/create              200  -> room token
+signal handshake             wss upgrade              101
+room_info                    bmsg_push                200
+```
+
+信令连上后，`room_info` 推回来的设备状态里 `status` 是 `CONNECTED`、`publisher_availability_status` 是 `ready`，也就是说这台 Linux 主机在服务端已经被标记成可被控状态。
+
+### 命令
+
+```bash
+python3 scripts/nrd_login.py register --name my-host
+python3 scripts/nrd_login.py sms --mobile 138xxxxxxxx
+python3 scripts/nrd_login.py sms-login --mobile 138xxxxxxxx --code <收到的验证码>
+python3 scripts/nrd_login.py whoami
+```
+
+也可以直接用 UU 令牌登录，不用短信：
+
+```bash
+python3 scripts/nrd_login.py uu-token --token <uu_access_token>
+```
+
+### 注意
+
+令牌是单一轮换的。同一个账号在别处重新登录，先前签发的 JWT 立刻失效，再请求会返回 `1120`。所以在脚本里登过之后，手机上 App 的会话会被顶掉，这是预期行为，不是故障。
+
+
 ## 十二、还没打通的
 
 二维码的 `login_status` 四个枚举值的确切语义，需要真机扫码一次才能确定——必须有一个扫描动作把码从"未扫"推进到"已扫"，之后 `login/status` 才会返回非 `1190`。这一步没有真实扫码动作无法完成，`by_qrcode` 也就无法用未扫的码换到令牌。
